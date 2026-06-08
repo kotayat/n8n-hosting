@@ -1,0 +1,31 @@
+# Example Terraform variables file
+# Copy this file to terraform.tfvars and fill in your values
+
+# Environment tag (e.g., "dev", "stg", "prd")
+# This is typically defined in locals.tf, but you can override it here if needed
+# environment_tag = "prd"
+
+# VPC CIDR block
+# Default: 10.0.0.0/20
+# vpc_cidr = "10.0.0.0/20"
+
+# Public domain name for n8n
+# Required: Set this to your domain managed in Route53
+# public_domain_name = "n8n.example.com"
+
+# SES from email address
+# Required if using email notifications
+# ses_from_email = "noreply@example.com"
+
+# Container image
+# Default: n8nio/n8n:latest (or specific version in main.tf)
+# container_image = "n8nio/n8n:2.15.0"
+
+# ECS desired count
+# Default: 0 (must manually start)
+# Set to 1 to auto-start after deployment
+# desired_count = 0
+
+# Enable ALB
+# Default: false (ALB will be created but not used initially)
+# enable_alb = true
