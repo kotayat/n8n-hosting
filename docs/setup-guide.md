@@ -2,6 +2,9 @@
 
 このドキュメントでは、n8nをAWSにデプロイするための詳細な手順を説明します。
 
+> **⚠️ セキュリティに関する重要な警告**  
+> このプロジェクトは開発・テスト環境、または個人利用を想定した最小構成です。本番環境での使用にあたっては、[README.md](../README.md#️-セキュリティに関する重要な注意事項)のセキュリティセクションを必ず確認し、適切なセキュリティ対策を実施してください。
+
 ## 📋 目次
 
 1. [前提条件](#前提条件)
@@ -9,6 +12,7 @@
 3. [Terraformの実行](#terraformの実行)
 4. [デプロイ後の設定](#デプロイ後の設定)
 5. [動作確認](#動作確認)
+6. [セキュリティ強化（推奨）](#セキュリティ強化推奨)
 
 ## 前提条件
 
@@ -270,6 +274,331 @@ aws elbv2 describe-target-health \
 - [手動での起動・停止方法](manual-operation.md)を確認
 - Lambda自動スケジューラーを有効化（必要に応じて）
 - n8nのワークフローを作成して動作確認
+- **重要**: [セキュリティ強化（推奨）](#セキュリティ強化推奨)セクションを確認して実施
+
+## セキュリティ強化（推奨）
+
+デプロイ直後の構成は最小限のセキュリティ対策しか含まれていません。以下の対策を実施することを強く推奨します。
+
+### 1. n8n管理画面のセキュリティ
+
+#### 強力なパスワードの設定
+
+初回ログイン時に、以下の基準を満たすパスワードを設定してください：
+
+- 最低16文字以上
+- 英大文字、英小文字、数字、記号を含む
+- 辞書にない単語を使用
+
+#### 二要素認証の有効化
+
+n8nの設定から二要素認証を有効化：
+
+1. n8n管理画面にログイン
+2. Settings → Security
+3. Two-Factor Authentication を有効化
+
+### 2. AWS WAFの導入
+
+ALBの前段にWAFを配置して、不正アクセスを防ぎます：
+
+```terraform
+# aws/modules/compute/waf.tf を新規作成
+
+resource "aws_wafv2_web_acl" "this" {
+  name  = "n8n-${var.environment_tag}-waf-apne1"
+  scope = "REGIONAL"
+
+  default_action {
+    allow {}
+  }
+
+  # レート制限ルール
+  rule {
+    name     = "rate-limit"
+    priority = 1
+
+    action {
+      block {}
+    }
+
+    statement {
+      rate_based_statement {
+        limit              = 2000  # 5分間で2000リクエストまで
+        aggregate_key_type = "IP"
+      }
+    }
+
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "rate-limit"
+      sampled_requests_enabled   = true
+    }
+  }
+
+  # AWS Managed Rules - コアルールセット
+  rule {
+    name     = "aws-managed-core"
+    priority = 2
+
+    override_action {
+      none {}
+    }
+
+    statement {
+      managed_rule_group_statement {
+        vendor_name = "AWS"
+        name        = "AWSManagedRulesCommonRuleSet"
+      }
+    }
+
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "aws-managed-core"
+      sampled_requests_enabled   = true
+    }
+  }
+
+  visibility_config {
+    cloudwatch_metrics_enabled = true
+    metric_name                = "n8n-waf"
+    sampled_requests_enabled   = true
+  }
+}
+
+# ALBとWACLの関連付け
+resource "aws_wafv2_web_acl_association" "this" {
+  resource_arn = aws_lb.this.arn
+  web_acl_arn  = aws_wafv2_web_acl.this.arn
+}
+```
+
+### 3. IP制限の追加
+
+特定のIPアドレスからのみアクセスを許可する場合：
+
+```terraform
+# aws/modules/compute/waf.tf に追加
+
+resource "aws_wafv2_ip_set" "allowed_ips" {
+  name               = "n8n-${var.environment_tag}-allowed-ips"
+  scope              = "REGIONAL"
+  ip_address_version = "IPV4"
+
+  addresses = [
+    "203.0.113.0/24",  # オフィスのIPアドレス範囲
+    "198.51.100.42/32" # 特定のIPアドレス
+  ]
+}
+
+# WAF ACLに追加
+rule {
+  name     = "ip-whitelist"
+  priority = 0  # 最優先
+
+  action {
+    allow {}
+  }
+
+  statement {
+    ip_set_reference_statement {
+      arn = aws_wafv2_ip_set.allowed_ips.arn
+    }
+  }
+
+  visibility_config {
+    cloudwatch_metrics_enabled = true
+    metric_name                = "ip-whitelist"
+    sampled_requests_enabled   = true
+  }
+}
+```
+
+### 4. 暗号化の有効化
+
+#### RDSの暗号化
+
+```terraform
+# aws/modules/compute/rds.tf
+
+resource "aws_kms_key" "rds" {
+  description             = "KMS key for n8n RDS encryption"
+  deletion_window_in_days = 7
+  enable_key_rotation     = true
+}
+
+resource "aws_db_instance" "this" {
+  # ... 既存の設定 ...
+  
+  storage_encrypted = true
+  kms_key_id       = aws_kms_key.rds.arn
+}
+```
+
+#### EFSの暗号化
+
+```terraform
+# aws/modules/compute/efs.tf
+
+resource "aws_kms_key" "efs" {
+  description             = "KMS key for n8n EFS encryption"
+  deletion_window_in_days = 7
+  enable_key_rotation     = true
+}
+
+resource "aws_efs_file_system" "this" {
+  # ... 既存の設定 ...
+  
+  encrypted  = true
+  kms_key_id = aws_kms_key.efs.arn
+}
+```
+
+### 5. プライベートサブネットへの移行
+
+RDSをプライベートサブネットに配置：
+
+```terraform
+# aws/modules/network/subnet.tf に追加
+
+resource "aws_subnet" "private" {
+  count             = length(var.availability_zones)
+  vpc_id            = aws_vpc.this.id
+  cidr_block        = cidrsubnet(var.vpc_cidr, 4, count.index + 8)
+  availability_zone = var.availability_zones[count.index]
+
+  tags = {
+    Name = "n8n-${var.environment_tag}-subnet-private-${count.index + 1}-${var.availability_zones[count.index]}"
+  }
+}
+
+# NATゲートウェイの追加
+resource "aws_eip" "nat" {
+  domain = "vpc"
+}
+
+resource "aws_nat_gateway" "this" {
+  allocation_id = aws_eip.nat.id
+  subnet_id     = aws_subnet.public[0].id
+}
+
+resource "aws_route_table" "private" {
+  vpc_id = aws_vpc.this.id
+
+  route {
+    cidr_block     = "0.0.0.0/0"
+    nat_gateway_id = aws_nat_gateway.this.id
+  }
+}
+
+resource "aws_route_table_association" "private" {
+  count          = length(aws_subnet.private)
+  subnet_id      = aws_subnet.private[count.index].id
+  route_table_id = aws_route_table.private.id
+}
+```
+
+### 6. CloudWatch Logsの保持期間延長
+
+```terraform
+# aws/modules/compute/ecs.tf
+
+resource "aws_cloudwatch_log_group" "this" {
+  name              = "n8n-${var.environment_tag}-log-group-apne1"
+  retention_in_days = 30  # 3日から30日に変更
+}
+```
+
+### 7. VPC Flow Logsの有効化
+
+```terraform
+# aws/modules/network/vpc.tf に追加
+
+resource "aws_cloudwatch_log_group" "flow_logs" {
+  name              = "n8n-${var.environment_tag}-vpc-flow-logs"
+  retention_in_days = 30
+}
+
+resource "aws_iam_role" "flow_logs" {
+  name = "n8n-${var.environment_tag}-vpc-flow-logs-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Principal = {
+        Service = "vpc-flow-logs.amazonaws.com"
+      }
+      Action = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "flow_logs" {
+  name = "n8n-${var.environment_tag}-vpc-flow-logs-policy"
+  role = aws_iam_role.flow_logs.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Action = [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+        "logs:DescribeLogGroups",
+        "logs:DescribeLogStreams"
+      ]
+      Resource = "*"
+    }]
+  })
+}
+
+resource "aws_flow_log" "this" {
+  iam_role_arn    = aws_iam_role.flow_logs.arn
+  log_destination = aws_cloudwatch_log_group.flow_logs.arn
+  traffic_type    = "ALL"
+  vpc_id          = aws_vpc.this.id
+}
+```
+
+### 8. バックアップ戦略の強化
+
+```terraform
+# aws/modules/compute/rds.tf
+
+resource "aws_db_instance" "this" {
+  # ... 既存の設定 ...
+  
+  backup_retention_period = 7  # 1日から7日に延長
+  backup_window          = "12:00-13:00"
+  
+  # 削除保護を有効化（本番環境推奨）
+  deletion_protection = true
+  
+  # スナップショットを取得してから削除
+  skip_final_snapshot       = false
+  final_snapshot_identifier = "n8n-${var.environment_tag}-final-snapshot-${formatdate("YYYY-MM-DD-hhmm", timestamp())}"
+}
+```
+
+### セキュリティチェックリスト
+
+実装後に以下を確認してください：
+
+- [ ] n8n管理画面に16文字以上の強力なパスワードを設定
+- [ ] n8nの二要素認証を有効化
+- [ ] AWS WAFを導入（レート制限、マネージドルール）
+- [ ] IP制限を設定（必要に応じて）
+- [ ] RDSの暗号化を有効化
+- [ ] EFSの暗号化を有効化
+- [ ] RDSをプライベートサブネットに移行
+- [ ] CloudWatch Logsの保持期間を延長
+- [ ] VPC Flow Logsを有効化
+- [ ] RDSバックアップ保持期間を7日以上に設定
+- [ ] RDS削除保護を有効化
+- [ ] IAMユーザーにMFAを設定
+- [ ] AWS Cost Explorerでコストアラートを設定
 
 ## リソースの削除
 

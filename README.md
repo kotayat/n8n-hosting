@@ -59,6 +59,139 @@ n8nをAWS上でセルフホスティングするためのTerraform設定です�
 - **Route53**: カスタムドメインのDNS管理
 - **ACM**: SSL/TLS証明書の管理
 
+## ⚠️ セキュリティに関する重要な注意事項
+
+### ディスクレーマー
+
+**このプロジェクトは最小構成のセルフホスティング環境を提供することを目的としており、本番環境での使用にあたっては追加のセキュリティ対策が必要です。**
+
+現在の構成には以下のセキュリティ上の制限があります：
+
+#### 🔴 既知のセキュリティ制限
+
+1. **RDSのパブリックアクセス**
+   - 現在の構成ではRDSがパブリックサブネットに配置されています
+   - プライベートサブネットへの移行を推奨します
+
+2. **n8n管理画面のアクセス制御**
+   - インターネットから直接アクセス可能です
+   - WAFやIP制限の導入を検討してください
+
+3. **監査ログ**
+   - デフォルトではCloudWatch Logsの保持期間が3日間です
+   - コンプライアンス要件に応じて延長してください
+
+4. **暗号化**
+   - EFSの暗号化が有効化されていません
+   - RDSのストレージ暗号化も無効です
+
+5. **Multi-AZ構成**
+   - RDSがSingle-AZ構成です
+   - 高可用性が必要な場合はMulti-AZを有効化してください
+
+### 🛡️ 推奨されるセキュリティ対策
+
+#### 必須レベル
+
+1. **強力なn8n管理者パスワード**
+   ```bash
+   # 初回セットアップ時に、英数字・記号を含む16文字以上のパスワードを設定
+   ```
+
+2. **AWS IAMアクセス管理**
+   - 最小権限の原則に従ったIAMポリシーを適用
+   - MFA（多要素認証）を有効化
+   - アクセスキーの定期的なローテーション
+
+3. **Secrets Managerのシークレット保護**
+   - 自動ローテーションの有効化を検討
+   - アクセスログの監視
+
+#### 推奨レベル
+
+4. **プライベートサブネット構成**
+   ```terraform
+   # aws/modules/network/subnet.tf に private subnet を追加
+   # RDSをプライベートサブネットに配置
+   ```
+
+5. **WAF（Web Application Firewall）の導入**
+   ```terraform
+   resource "aws_wafv2_web_acl" "this" {
+     name  = "n8n-waf"
+     scope = "REGIONAL"
+     # IP制限、レート制限などのルールを設定
+   }
+   ```
+
+6. **VPC Flow Logsの有効化**
+   ```terraform
+   resource "aws_flow_log" "this" {
+     vpc_id          = aws_vpc.this.id
+     traffic_type    = "ALL"
+     log_destination = aws_cloudwatch_log_group.flow_logs.arn
+   }
+   ```
+
+7. **暗号化の有効化**
+   ```terraform
+   # RDS暗号化
+   resource "aws_db_instance" "this" {
+     storage_encrypted = true
+     kms_key_id       = aws_kms_key.rds.arn
+   }
+   
+   # EFS暗号化
+   resource "aws_efs_file_system" "this" {
+     encrypted  = true
+     kms_key_id = aws_kms_key.efs.arn
+   }
+   ```
+
+8. **CloudTrailの有効化**
+   - すべてのAPI呼び出しを記録
+   - S3バケットに長期保存
+
+#### 高度なセキュリティ対策
+
+9. **VPN/AWS PrivateLinkによるアクセス制限**
+   - 管理画面へのアクセスをVPN経由のみに制限
+
+10. **GuardDuty/Security Hubの導入**
+    - 脅威検出とセキュリティ監視の自動化
+
+11. **定期的なセキュリティスキャン**
+    - Amazon Inspector によるコンテナイメージのスキャン
+    - 脆弱性の定期的なチェック
+
+12. **バックアップ戦略**
+    - RDSの自動バックアップ保持期間を7日以上に設定
+    - クロスリージョンレプリケーションの検討
+
+### 📋 セキュリティチェックリスト
+
+デプロイ後に以下を確認してください：
+
+- [ ] n8n管理画面に強力なパスワードを設定
+- [ ] AWS IAMユーザーにMFAを設定
+- [ ] セキュリティグループのインバウンドルールを確認
+- [ ] CloudWatch Logsの保持期間を設定（推奨: 30日以上）
+- [ ] RDSの自動バックアップを確認
+- [ ] Secrets Managerのシークレットへのアクセス権限を確認
+- [ ] 定期的なセキュリティアップデートの計画を策定
+- [ ] AWS Cost Explorerでコストを監視
+
+### 🔒 責任の所在
+
+- このコードを使用することで発生したセキュリティインシデント、データ漏洩、その他の損害について、作者は一切の責任を負いません
+- 本番環境で使用する場合は、必ず組織のセキュリティポリシーに従い、適切なセキュリティ評価を実施してください
+- 定期的なセキュリティ監査とアップデートの実施を強く推奨します
+
+**参考資料:**
+- [AWS Well-Architected Framework - セキュリティの柱](https://docs.aws.amazon.com/wellarchitected/latest/security-pillar/welcome.html)
+- [n8n Security Best Practices](https://docs.n8n.io/hosting/security/)
+- [CIS AWS Foundations Benchmark](https://www.cisecurity.org/benchmark/amazon_web_services)
+
 ## 💰 推定コスト
 
 常時稼働した場合の月額コストの目安（東京リージョン）：
@@ -75,6 +208,8 @@ n8nをAWS上でセルフホスティングするためのTerraform設定です�
 > **💡 コスト削減のヒント**: Lambda スケジューラーを使用して非稼働時間（夜間・休日）にECS/RDSを停止することで、月額コストを$15-20程度まで削減可能です。
 
 ## 🚀 セットアップ
+
+> **⚠️ セキュリティ警告**: このプロジェクトは開発・テスト環境、または個人利用を想定した最小構成です。本番環境での使用にあたっては、上記の「[セキュリティに関する重要な注意事項](#️-セキュリティに関する重要な注意事項)」セクションを必ず確認し、適切なセキュリティ対策を実施してください。
 
 ### 前提条件
 
